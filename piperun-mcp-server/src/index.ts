@@ -433,6 +433,77 @@ function isValidUpdateActivityArgs(args: unknown): args is UpdateActivityArgs {
   );
 }
 
+interface DocumentModelSettings {
+  header?: Record<string, unknown>;
+  body?: Record<string, unknown>;
+  footer?: Record<string, unknown>;
+}
+
+interface DocumentModelData {
+  id: number;
+  name: string;
+  engine: number;
+  header_content?: string | null;
+  body_content?: string | null;
+  footer_content?: string | null;
+  settings?: DocumentModelSettings;
+  is_active?: boolean;
+  no_first_page_header?: boolean;
+  no_first_page_footer?: boolean;
+  pipelines?: { id: number; name: string }[];
+}
+
+interface LegacyDocumentPageData {
+  id: number;
+  document_model_id: number;
+  order?: number;
+  description?: string | null;
+  text?: string | null;
+  engine?: number;
+  preference?: number | null;
+}
+
+interface LegacyDocumentModelData {
+  id: number;
+  name: string;
+  pages?: LegacyDocumentPageData[];
+}
+
+// Margens usadas pelos modelos da conta; a API exige todas no create/update.
+const DEFAULT_DOCUMENT_SETTINGS: Required<DocumentModelSettings> = {
+  header: { height: '2.5cm', marginTop: '0.2cm', marginRight: '2.5cm', marginLeft: '2.5cm' },
+  body: {
+    marginTop: '0.2cm',
+    marginRight: '2.5cm',
+    marginBottom: '0cm',
+    marginLeft: '2.5cm',
+    allowTableShrink: false,
+  },
+  footer: { height: '1.5cm', marginRight: '2.5cm', marginBottom: '0cm', marginLeft: '2.5cm' },
+};
+
+function mergeDocumentSettings(
+  override?: DocumentModelSettings,
+  base: DocumentModelSettings = DEFAULT_DOCUMENT_SETTINGS
+): Required<DocumentModelSettings> {
+  const result = {} as Required<DocumentModelSettings>;
+  for (const key of ['header', 'body', 'footer'] as const) {
+    result[key] = {
+      ...DEFAULT_DOCUMENT_SETTINGS[key],
+      ...(base[key] || {}),
+      ...(override?.[key] || {}),
+    };
+  }
+  return result;
+}
+
+function formatDocumentModelSummary(m: DocumentModelData): string {
+  const pipelines = (m.pipelines || [])
+    .map((p) => (typeof p === 'number' ? String(p) : `${p.name} (${p.id})`))
+    .join(', ');
+  return `[${m.id}] ${m.name} (${m.is_active ? 'ativo' : 'inativo'}, engine ${m.engine}, corpo ${(m.body_content || '').length} caracteres)\nFunis: ${pipelines || 'nenhum'}`;
+}
+
 function isValidCreateGoalArgs(args: unknown): args is CreateGoalArgs {
   if (typeof args !== 'object' || args === null) return false;
   const a = args as Record<string, unknown>;
@@ -1449,6 +1520,180 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         },
       },
 
+      // ===== MODELOS DE DOCUMENTO =====
+      {
+        name: 'list_document_models',
+        description:
+          'Lista os modelos de documento da tela nova (engine 4) com funis, status e tamanho do HTML. Não traz o HTML; use get_document_model.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            api_token: {
+              type: 'string',
+              description: 'Token da API (opcional se PIPERUN_API_TOKEN configurado)',
+            },
+            name: { type: 'string', description: '(Opcional) Filtra por parte do nome' },
+            pipeline_id: {
+              type: 'integer',
+              description: '(Opcional) Mostra só modelos vinculados a este funil',
+            },
+            is_active: { type: 'boolean', description: '(Opcional) Filtra por status' },
+          },
+          required: [],
+        },
+      },
+      {
+        name: 'get_document_model',
+        description:
+          'Retorna um modelo de documento da tela nova (engine 4) com cabeçalho, corpo e rodapé em HTML, margens e funis.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            api_token: {
+              type: 'string',
+              description: 'Token da API (opcional se PIPERUN_API_TOKEN configurado)',
+            },
+            document_model_id: { type: 'integer', description: 'ID do modelo de documento' },
+          },
+          required: ['document_model_id'],
+        },
+      },
+      {
+        name: 'create_document_model',
+        description:
+          'Cria um modelo de documento na tela nova (engine 4). Nasce inativo, a menos que is_active seja true, para não aparecer aos vendedores antes do teste.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            api_token: {
+              type: 'string',
+              description: 'Token da API (opcional se PIPERUN_API_TOKEN configurado)',
+            },
+            name: { type: 'string', description: 'Nome do modelo' },
+            body_content: { type: 'string', description: 'HTML do corpo do documento' },
+            header_content: { type: 'string', description: '(Opcional) HTML do cabeçalho' },
+            footer_content: { type: 'string', description: '(Opcional) HTML do rodapé' },
+            pipelines: {
+              type: 'array',
+              items: { type: 'integer' },
+              description:
+                '(Opcional) IDs dos funis onde o modelo aparece (use list_pipelines). Substitui a lista atual.',
+            },
+            no_first_page_header: {
+              type: 'boolean',
+              description: '(Opcional) Não mostrar o cabeçalho na primeira página',
+            },
+            no_first_page_footer: {
+              type: 'boolean',
+              description: '(Opcional) Não mostrar o rodapé na primeira página',
+            },
+            settings: {
+              type: 'object',
+              description:
+                '(Opcional) Margens: { header: { height, marginTop, marginRight, marginLeft }, body: { marginTop, marginRight, marginBottom, marginLeft, allowTableShrink }, footer: { height, marginRight, marginBottom, marginLeft } }, valores em cm (ex.: "2.5cm"). Campos omitidos usam o padrão da conta.',
+            },
+            is_active: { type: 'boolean', description: '(Opcional) Ativo? Padrão false' },
+          },
+          required: ['name', 'body_content'],
+        },
+      },
+      {
+        name: 'update_document_model',
+        description:
+          'Atualiza um modelo de documento da tela nova (engine 4). Envia só os campos informados; o resto é mantido.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            api_token: {
+              type: 'string',
+              description: 'Token da API (opcional se PIPERUN_API_TOKEN configurado)',
+            },
+            document_model_id: { type: 'integer', description: 'ID do modelo de documento' },
+            name: { type: 'string', description: '(Opcional) Novo nome' },
+            body_content: { type: 'string', description: '(Opcional) Novo HTML do corpo' },
+            header_content: { type: 'string', description: '(Opcional) HTML do cabeçalho' },
+            footer_content: { type: 'string', description: '(Opcional) HTML do rodapé' },
+            pipelines: {
+              type: 'array',
+              items: { type: 'integer' },
+              description:
+                '(Opcional) IDs dos funis onde o modelo aparece (use list_pipelines). Substitui a lista atual.',
+            },
+            no_first_page_header: {
+              type: 'boolean',
+              description: '(Opcional) Não mostrar o cabeçalho na primeira página',
+            },
+            no_first_page_footer: {
+              type: 'boolean',
+              description: '(Opcional) Não mostrar o rodapé na primeira página',
+            },
+            settings: {
+              type: 'object',
+              description:
+                '(Opcional) Margens: { header: { height, marginTop, marginRight, marginLeft }, body: { marginTop, marginRight, marginBottom, marginLeft, allowTableShrink }, footer: { height, marginRight, marginBottom, marginLeft } }, valores em cm (ex.: "2.5cm"). Campos omitidos usam o padrão da conta.',
+            },
+            is_active: { type: 'boolean', description: '(Opcional) Ativa ou desativa o modelo' },
+          },
+          required: ['document_model_id'],
+        },
+      },
+      {
+        name: 'list_legacy_document_models',
+        description:
+          'Lista os modelos de documento da versão antiga (engines 1 e 3, "Ir para versão antiga"), com páginas e engine. Origem da migração para a engine 4.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            api_token: {
+              type: 'string',
+              description: 'Token da API (opcional se PIPERUN_API_TOKEN configurado)',
+            },
+            name: { type: 'string', description: '(Opcional) Filtra por parte do nome' },
+            engine: {
+              type: 'integer',
+              description: '(Opcional) Mostra só modelos com alguma página nesta engine',
+            },
+          },
+          required: [],
+        },
+      },
+      {
+        name: 'get_legacy_document_model',
+        description:
+          'Retorna um modelo de documento da versão antiga com o HTML completo (pages[].text) de cada página.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            api_token: {
+              type: 'string',
+              description: 'Token da API (opcional se PIPERUN_API_TOKEN configurado)',
+            },
+            document_model_id: { type: 'integer', description: 'ID do modelo (versão antiga)' },
+          },
+          required: ['document_model_id'],
+        },
+      },
+      {
+        name: 'update_legacy_document_page',
+        description:
+          'Atualiza uma página de modelo da versão antiga (HTML, engine, preferência). Envia só os campos informados.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            api_token: {
+              type: 'string',
+              description: 'Token da API (opcional se PIPERUN_API_TOKEN configurado)',
+            },
+            document_page_id: { type: 'integer', description: 'ID da página (pages[].id)' },
+            text: { type: 'string', description: '(Opcional) Novo HTML completo da página' },
+            engine: { type: 'integer', description: '(Opcional) Engine (1 ou 3)' },
+            preference: { type: 'integer', description: '(Opcional) Preferência (1 ou 2)' },
+            description: { type: 'string', description: '(Opcional) Descrição da página' },
+          },
+          required: ['document_page_id'],
+        },
+      },
+
       // ===== METAS AVANÇADAS =====
       {
         name: 'list_goals',
@@ -2279,6 +2524,197 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
             {
               type: 'text',
               text: `Equipe encontrada:\n${formatTeamSummary(team)}${membersText}\n\nDetalhes completos:\n${JSON.stringify(team, null, 2)}`,
+            },
+          ],
+        };
+      }
+
+      // ===== MODELOS DE DOCUMENTO =====
+      case 'list_document_models': {
+        const data = await requestWithRetry<ApiResponse<DocumentModelData>>({
+          method: 'GET',
+          url: '/document/models',
+          params: {
+            with: 'pipelines',
+            show: 200,
+            sort: 'name',
+            ...(typeof toolArgs.name === 'string' ? { name: toolArgs.name } : {}),
+          },
+          headers,
+        });
+        let models = Array.isArray(data.data) ? data.data : [];
+        if (typeof toolArgs.pipeline_id === 'number') {
+          models = models.filter((m) =>
+            (m.pipelines || []).some((p) => p.id === toolArgs.pipeline_id)
+          );
+        }
+        if (typeof toolArgs.is_active === 'boolean') {
+          models = models.filter((m) => m.is_active === toolArgs.is_active);
+        }
+        const lines = models.map(
+          (m) =>
+            `• [${m.id}] ${m.name} (${m.is_active ? 'ativo' : 'inativo'}, engine ${m.engine}, corpo ${(m.body_content || '').length} caracteres)\n   Funis: ${(m.pipelines || []).map((p) => `${p.name} (${p.id})`).join(', ') || 'nenhum'}`
+        );
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `${models.length} modelo(s) de documento:\n\n${lines.join('\n')}`,
+            },
+          ],
+        };
+      }
+
+      case 'get_document_model': {
+        if (typeof toolArgs.document_model_id !== 'number') {
+          throw new McpError(ErrorCode.InvalidParams, "'document_model_id' é obrigatório.");
+        }
+        const data = await requestWithRetry<ApiResponse<DocumentModelData>>({
+          method: 'GET',
+          url: `/document/models/${toolArgs.document_model_id}`,
+          params: { with: 'pipelines' },
+          headers,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data.data, null, 2) }] };
+      }
+
+      case 'create_document_model': {
+        if (
+          typeof toolArgs.name !== 'string' ||
+          toolArgs.name.trim() === '' ||
+          typeof toolArgs.body_content !== 'string'
+        ) {
+          throw new McpError(ErrorCode.InvalidParams, "'name' e 'body_content' são obrigatórios.");
+        }
+        const payload = {
+          engine: 4,
+          is_active: false,
+          ...toolArgs,
+          settings: mergeDocumentSettings(toolArgs.settings as DocumentModelSettings | undefined),
+        };
+        const data = await requestWithRetry<ApiResponse<DocumentModelData>>({
+          method: 'POST',
+          url: '/document/models',
+          data: payload,
+          headers,
+        });
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `✅ Modelo criado!\n${formatDocumentModelSummary(data.data as DocumentModelData)}`,
+            },
+          ],
+        };
+      }
+
+      case 'update_document_model': {
+        if (typeof toolArgs.document_model_id !== 'number') {
+          throw new McpError(ErrorCode.InvalidParams, "'document_model_id' é obrigatório.");
+        }
+        const { document_model_id, ...changes } = toolArgs;
+        // O PUT valida o modelo inteiro, então parte do estado atual e aplica só o que mudou.
+        const current = await requestWithRetry<ApiResponse<DocumentModelData>>({
+          method: 'GET',
+          url: `/document/models/${document_model_id}`,
+          params: { with: 'pipelines' },
+          headers,
+        });
+        const model = current.data as DocumentModelData;
+        const payload = {
+          name: model.name,
+          engine: model.engine,
+          header_content: model.header_content,
+          body_content: model.body_content,
+          footer_content: model.footer_content,
+          is_active: model.is_active,
+          no_first_page_header: model.no_first_page_header,
+          no_first_page_footer: model.no_first_page_footer,
+          pipelines: (model.pipelines || []).map((p) => p.id),
+          ...changes,
+          settings: mergeDocumentSettings(
+            changes.settings as DocumentModelSettings | undefined,
+            model.settings
+          ),
+        };
+        const data = await requestWithRetry<ApiResponse<DocumentModelData>>({
+          method: 'PUT',
+          url: `/document/models/${document_model_id}`,
+          data: payload,
+          headers,
+        });
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `✅ Modelo atualizado!\n${formatDocumentModelSummary((data.data as DocumentModelData) || { ...model, ...payload })}`,
+            },
+          ],
+        };
+      }
+
+      case 'list_legacy_document_models': {
+        const data = await requestWithRetry<ApiResponse<LegacyDocumentModelData>>({
+          method: 'GET',
+          url: '/documentModels',
+          params: {
+            show: 200,
+            ...(typeof toolArgs.name === 'string' ? { name: toolArgs.name } : {}),
+          },
+          headers,
+        });
+        let models = Array.isArray(data.data) ? data.data : [];
+        if (typeof toolArgs.engine === 'number') {
+          models = models.filter((m) => (m.pages || []).some((p) => p.engine === toolArgs.engine));
+        }
+        const lines = models.map((m) => {
+          const pages = (m.pages || [])
+            .map(
+              (p) =>
+                `   - página ${p.id} (ordem ${p.order ?? '-'}): engine ${p.engine ?? '-'}, preference ${p.preference ?? '-'}, ${(p.text || '').length} caracteres`
+            )
+            .join('\n');
+          return `• [${m.id}] ${m.name}\n${pages || '   (sem páginas)'}`;
+        });
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `${models.length} modelo(s) da versão antiga:\n\n${lines.join('\n')}`,
+            },
+          ],
+        };
+      }
+
+      case 'get_legacy_document_model': {
+        if (typeof toolArgs.document_model_id !== 'number') {
+          throw new McpError(ErrorCode.InvalidParams, "'document_model_id' é obrigatório.");
+        }
+        const data = await requestWithRetry<ApiResponse<LegacyDocumentModelData>>({
+          method: 'GET',
+          url: `/documentModels/${toolArgs.document_model_id}`,
+          params: { with: 'pipelines' },
+          headers,
+        });
+        return { content: [{ type: 'text', text: JSON.stringify(data.data, null, 2) }] };
+      }
+
+      case 'update_legacy_document_page': {
+        if (typeof toolArgs.document_page_id !== 'number') {
+          throw new McpError(ErrorCode.InvalidParams, "'document_page_id' é obrigatório.");
+        }
+        const { document_page_id, ...pageData } = toolArgs;
+        await requestWithRetry({
+          method: 'PUT',
+          url: `/documentPages/${document_page_id}`,
+          data: pageData,
+          headers,
+        });
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `✅ Página ${document_page_id} atualizada (campos: ${Object.keys(pageData).join(', ') || 'nenhum'})`,
             },
           ],
         };
