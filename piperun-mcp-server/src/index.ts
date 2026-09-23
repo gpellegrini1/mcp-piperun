@@ -453,6 +453,15 @@ interface DocumentModelData {
   pipelines?: { id: number; name: string }[];
 }
 
+interface GeneratedDocumentData {
+  id: number;
+  deal_id: number;
+  name: string;
+  url: string;
+  url_resource: string;
+  size?: number;
+}
+
 interface LegacyDocumentPageData {
   id: number;
   document_model_id: number;
@@ -1638,6 +1647,28 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         },
       },
       {
+        name: 'generate_document',
+        description:
+          'Gera o PDF de um modelo de documento para uma oportunidade. ATENÇÃO: o PDF fica salvo como arquivo na oportunidade. Se houver variável inválida, a API devolve o erro (com a linha) e nada é salvo.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            api_token: {
+              type: 'string',
+              description: 'Token da API (opcional se PIPERUN_API_TOKEN configurado)',
+            },
+            document_model_id: { type: 'integer', description: 'ID do modelo de documento' },
+            deal_id: { type: 'integer', description: 'ID da oportunidade' },
+            legacy: {
+              type: 'boolean',
+              description:
+                '(Opcional) true para modelo da versão antiga (engines 1/3). Padrão false (engine 4)',
+            },
+          },
+          required: ['document_model_id', 'deal_id'],
+        },
+      },
+      {
         name: 'list_legacy_document_models',
         description:
           'Lista os modelos de documento da versão antiga (engines 1 e 3, "Ir para versão antiga"), com páginas e engine. Origem da migração para a engine 4.',
@@ -2592,10 +2623,17 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
           ...toolArgs,
           settings: mergeDocumentSettings(toolArgs.settings as DocumentModelSettings | undefined),
         };
-        const data = await requestWithRetry<ApiResponse<DocumentModelData>>({
+        const created = await requestWithRetry<ApiResponse<DocumentModelData>>({
           method: 'POST',
           url: '/document/models',
           data: payload,
+          headers,
+        });
+        // A resposta do POST não traz a relação de funis; relê o modelo para confirmar.
+        const data = await requestWithRetry<ApiResponse<DocumentModelData>>({
+          method: 'GET',
+          url: `/document/models/${(created.data as DocumentModelData).id}`,
+          params: { with: 'pipelines' },
           headers,
         });
         return {
@@ -2648,6 +2686,34 @@ server.setRequestHandler(CallToolRequestSchema, async (request: CallToolRequest)
             {
               type: 'text',
               text: `✅ Modelo atualizado!\n${formatDocumentModelSummary((data.data as DocumentModelData) || { ...model, ...payload })}`,
+            },
+          ],
+        };
+      }
+
+      case 'generate_document': {
+        if (
+          typeof toolArgs.document_model_id !== 'number' ||
+          typeof toolArgs.deal_id !== 'number'
+        ) {
+          throw new McpError(
+            ErrorCode.InvalidParams,
+            "'document_model_id' e 'deal_id' são obrigatórios."
+          );
+        }
+        const base = toolArgs.legacy === true ? '/documentModels' : '/document/models';
+        const data = await requestWithRetry<ApiResponse<GeneratedDocumentData>>({
+          method: 'POST',
+          url: `${base}/${toolArgs.document_model_id}/generate`,
+          data: { deal_id: String(toolArgs.deal_id) },
+          headers,
+        });
+        const file = data.data as GeneratedDocumentData;
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `✅ PDF gerado e salvo na oportunidade ${file.deal_id}\nArquivo ${file.id}: ${file.name} (${Math.round((file.size || 0) / 1024)} KB)\nPDF: ${file.url_resource}`,
             },
           ],
         };
