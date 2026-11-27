@@ -10,6 +10,8 @@ Integração completa com a API do [PipeRun CRM](https://www.pipe.run/).
 >
 > Inclui: instalação passo a passo, exemplos práticos, workflows prontos e referência completa de endpoints.
 
+> **Modelos antigos de documentos:** [rotas, preferência, limite de HTML e testes](./docs/DOCUMENTOS-LEGADOS.md).
+
 ---
 
 ## Duas Versões Disponíveis
